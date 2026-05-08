@@ -2,7 +2,7 @@ import socket, struct, argparse, os, sys, json
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 try:
-    from pqc_core import PQCKEM, PQCDSA
+    from pqc_core import PQCKEM, PQCDSA, HybridEncryption
 except ImportError:
     print("[!] Critical Error: 'pqc_core' module not found.")
     sys.exit(1)
@@ -24,22 +24,48 @@ def recv_msg(sock):
     msglen = struct.unpack('>I', raw_msglen)[0]
     return recvall(sock, msglen)
 
+INTERNAL_PSK = b"TrueZeroTrust-PQC-Backend-Key-32"
+def load_or_generate_vault_keys(kem_engine, dsa_engine, storage_dir):
+    """Đảm bảo Backend Storage giữ nguyên khóa để không mất dữ liệu"""
+    kem_pub_path, kem_priv_path = os.path.join(storage_dir, "vault_kem_pub.bin"), os.path.join(storage_dir, "vault_kem_priv.bin")
+    dsa_pub_path, dsa_priv_path = os.path.join(storage_dir, "vault_dsa_pub.bin"), os.path.join(storage_dir, "vault_dsa_priv.bin")
+
+    if all(os.path.exists(p) for p in [kem_pub_path, kem_priv_path, dsa_pub_path, dsa_priv_path]):
+        with open(kem_pub_path, 'rb') as f: vault_pub_kem = f.read()
+        with open(kem_priv_path, 'rb') as f: vault_priv_kem = f.read()
+        with open(dsa_pub_path, 'rb') as f: vault_verify_key = f.read()
+        with open(dsa_priv_path, 'rb') as f: vault_sign_key = f.read()
+        kem_engine.kem.secret_key = vault_priv_kem
+        dsa_engine.sig.secret_key = vault_sign_key
+        print("[*] Loaded existing Backend Vault Master Keys.")
+    else:
+        vault_pub_kem, vault_priv_kem = kem_engine.generate_keypair()
+        vault_verify_key, vault_sign_key = dsa_engine.generate_sig_keypair()
+        with open(kem_pub_path, 'wb') as f: f.write(vault_pub_kem)
+        with open(kem_priv_path, 'wb') as f: f.write(vault_priv_kem)
+        with open(dsa_pub_path, 'wb') as f: f.write(vault_verify_key)
+        with open(dsa_priv_path, 'wb') as f: f.write(vault_sign_key)
+        print("[*] Generated NEW Backend Vault Master Keys.")
+    
+    return vault_pub_kem, vault_priv_kem, vault_verify_key, vault_sign_key
+
 def start_backend_storage(listen_host="127.0.0.1", listen_port=5002, storage_dir="/app/data"):
     os.makedirs(storage_dir, exist_ok=True)
     
     print("[*] Initializing Backend Vault Static Keys...")
     vault_kem = PQCKEM()
-    vault_pub_kem, vault_priv_kem = vault_kem.generate_keypair()
-
     vault_dsa = PQCDSA()
-    vault_verify_key, vault_sign_key = vault_dsa.generate_sig_keypair()
+    
+    vault_pub_kem, vault_priv_kem, vault_verify_key, vault_sign_key = load_or_generate_vault_keys(vault_kem, vault_dsa, storage_dir)
 
     backend_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     backend_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     backend_socket.bind((listen_host, listen_port))
     backend_socket.listen(5)
     print(f"[+] Backend Storage Engine active on {listen_host}:{listen_port}")
-
+    
+    internal_cipher = HybridEncryption(INTERNAL_PSK)
+    
     while True:
         proxy_conn, addr = backend_socket.accept()
         try:
@@ -50,8 +76,10 @@ def start_backend_storage(listen_host="127.0.0.1", listen_port=5002, storage_dir
             filepath = os.path.join(storage_dir, filename)
 
             if action == "UPLOAD":
-                plaintext_data = recv_msg(proxy_conn)
-
+                internal_payload = recv_msg(proxy_conn)
+                internal_nonce, internal_enc_data = internal_payload[:12], internal_payload[12:]
+                
+                plaintext_data = internal_cipher.decrypt_data(internal_nonce, internal_enc_data)
                 # --- DATA-AT-REST ---
                 # Use KEM of Vault to generate a AES key
                 encapsulated_aes_key, aes_key = vault_kem.encapsulate_secret(vault_pub_kem)
@@ -111,9 +139,25 @@ def start_backend_storage(listen_host="127.0.0.1", listen_port=5002, storage_dir
                     aesgcm = AESGCM(aes_key)
                     plaintext_data = aesgcm.decrypt(nonce, encrypted_file, None)
 
+                    internal_nonce, internal_enc = internal_cipher.encrypt_data(plaintext_data)
+
                     send_msg(proxy_conn, b"SUCCESS")
-                    send_msg(proxy_conn, plaintext_data)
+                    send_msg(proxy_conn, internal_nonce + internal_enc)
                     print(f"[#] STORAGE RETRIEVED: '{filename}' successfully unwrapped.")
+            elif action == "LIST":
+                files_info = []
+                for f in os.listdir(storage_dir):
+                    if f != "traffic_benchmark.csv":
+                        fp = os.path.join(storage_dir, f)
+                        if os.path.isfile(fp):
+                            files_info.append({"name": f, "size": os.path.getsize(fp)})
+
+                plaintext_json = json.dumps(files_info).encode('utf-8')
+                internal_nonce, internal_enc = internal_cipher.encrypt_data(plaintext_json)
+
+                send_msg(proxy_conn, b"SUCCESS")
+                send_msg(proxy_conn, internal_nonce + internal_enc)
+                print("[#] DIRECTORY LISTED.")
 
         except Exception as e:
             print(f"[!] Backend Processing Error: {e}")
@@ -121,4 +165,10 @@ def start_backend_storage(listen_host="127.0.0.1", listen_port=5002, storage_dir
             proxy_conn.close()
 
 if __name__ == "__main__":
-    start_backend_storage(listen_host="0.0.0.0", listen_port=5000)
+#    start_backend_storage(listen_host="0.0.0.0", listen_port=5000)
+    parser = argparse.ArgumentParser(description="Backend Storage (Zero-Trust Vault)")
+    parser.add_argument("--host", default="0.0.0.0", help="Listen Interface")
+    parser.add_argument("--port", type=int, default=5002, help="Listen Port")
+    parser.add_argument("--dir", default="/app/data", help="Storage Directory")
+    args = parser.parse_args()
+    start_backend_storage(listen_host=args.host, listen_port=args.port, storage_dir=args.dir)

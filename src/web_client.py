@@ -178,12 +178,22 @@ HTML_TEMPLATE = """
                     } else {
                         const result = await res.json();
                         logBox.innerHTML += `<span style="color: #dc3545">[!] Error ${file.name}: ${result.message}</span><br>`;
+                        
+                        if(result.message && result.message.includes("ZTA ALERT")) {
+                            logBox.innerHTML += `<br><span style="color: #dc3545; font-weight: bold;">[!] CRITICAL ALERT: Untrusted Identity Detected.</span><br>`;
+                            logBox.innerHTML += `<span style="color: #dc3545; font-weight: bold;">[-] All subsequent uploads ABORTED immediately.</span><br>`;
+                            break; 
+                        }
                     }
                 } catch (error) {
                     logBox.innerHTML += `<span style="color: #dc3545">[!] Network error while uploading ${file.name}</span><br>`;
-                }
+                    break;
+                }            }
+            if (logBox.innerHTML.includes("ABORTED")) {
+                logBox.innerHTML += `<span style="color: #ffc107">[-] Upload Process ABORTED due to security protocol violation.</span><br>`;
+            } else {
+                logBox.innerHTML += `<span style="color: #0dcaf0">[*] Upload complete!</span><br>`;
             }
-            logBox.innerHTML += `<span style="color: #0dcaf0">[*] Upload complete!</span><br>`;
             logBox.scrollTop = logBox.scrollHeight;
 
             btn.disabled = false;
@@ -202,8 +212,8 @@ def index():
 @app.route('/api/server_files', methods=['GET'])
 def get_server_files():
     try:
-        resp = requests.get('http://pqc_proxy:8090/api/files', timeout=5)
-        return jsonify(resp.json())
+        files = execute_vault_command("pqc_proxy", 8080, "list", "none", app.config['UPLOAD_FOLDER'], "hybrid")
+        return jsonify(files)
     except Exception:
         return jsonify([])
 

@@ -205,11 +205,20 @@ def start_server(host, port, storage_dir):
         finally:
             conn.close()
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="PQC Vault Server Daemon")
-    parser.add_argument("--host", default="0.0.0.0", help="IP Interface")
-    parser.add_argument("--port", type=int, default=5000, help="TCP Port")
-    parser.add_argument("--storage", default="/app/data", help="Vault Storage Path")
-    args = parser.parse_args()
+#if __name__ == "__main__":
+#    parser = argparse.ArgumentParser(description="PQC Vault Server Daemon")
+#    parser.add_argument("--host", default="0.0.0.0", help="IP Interface")
+#    parser.add_argument("--port", type=int, default=5000, help="TCP Port")
+#    parser.add_argument("--storage", default="/app/data", help="Vault Storage Path")
+#    args = parser.parse_args()
 
-    start_server(args.host, args.port, args.storage)
+#    start_server(args.host, args.port, args.storage)
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Backend Storage (Zero-Trust Vault)")
+    parser.add_argument("--host", default="127.0.0.1", help="Listen Interface")
+    parser.add_argument("--port", type=int, default=5002, help="Listen Port (Chuẩn Backend là 5002)")
+    parser.add_argument("--dir", default="/app/data", help="Storage Directory")
+    
+    args = parser.parse_args()
+    start_backend_storage(listen_host=args.host, listen_port=args.port, storage_dir=args.dir)

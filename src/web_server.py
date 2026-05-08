@@ -92,16 +92,10 @@ def api_files():
 
 def run_backend():
     print("[*] Start Vault Backend (Port 5002)...")
-    start_backend_storage(listen_host="127.0.0.1", listen_port=5002, storage_dir="/app/data")
-
-def run_proxy():
-    print("[*] Start PQC Edge Proxy (Port 5000)...")
-    time.sleep(2) 
-    start_pqc_proxy(listen_host="0.0.0.0", listen_port=5000, backend_host="127.0.0.1", backend_port=5002)
+    start_backend_storage(listen_host="0.0.0.0", listen_port=5002, storage_dir="/app/data")
 
 if __name__ == '__main__':
     if os.environ.get('WERKZEUG_RUN_MAIN') == 'true':
         threading.Thread(target=run_backend, daemon=True).start()
-        threading.Thread(target=run_proxy, daemon=True).start()
 
     app.run(host='0.0.0.0', port=5001, debug=True)

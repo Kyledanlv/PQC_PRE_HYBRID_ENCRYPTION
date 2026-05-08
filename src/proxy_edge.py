@@ -1,3 +1,4 @@
+import hashlib
 import socket, struct, argparse, os, sys, json, time
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives import serialization, hashes
@@ -26,6 +27,28 @@ def recv_msg(sock):
     msglen = struct.unpack('>I', raw_msglen)[0]
     return recvall(sock, msglen)
 
+INTERNAL_PSK = b"TrueZeroTrust-PQC-Backend-Key-32"
+
+def load_or_generate_identity_key(dsa_proxy, key_path="/app/data/proxy_identity"):
+    """Quản lý khóa tĩnh cho Edge Proxy để phục vụ Trust Anchor Pinning"""
+    pub_file = key_path + "_pub.bin"
+    priv_file = key_path + "_priv.bin"
+    
+    if os.path.exists(pub_file) and os.path.exists(priv_file):
+        with open(pub_file, 'rb') as f: proxy_verify_key = f.read()
+        with open(priv_file, 'rb') as f: proxy_sign_key = f.read()
+        dsa_proxy.sig.secret_key = proxy_sign_key
+        print("[*] Loaded existing Edge Identity Key.")
+    else:
+        proxy_verify_key, proxy_sign_key = dsa_proxy.generate_sig_keypair()
+        with open(pub_file, 'wb') as f: f.write(proxy_verify_key)
+        with open(priv_file, 'wb') as f: f.write(proxy_sign_key)
+        print("[*] Generated NEW Edge Identity Key.")
+    
+    key_hash = hashlib.sha256(proxy_verify_key).hexdigest()
+    print(f"[!] TRUST ANCHOR PINNING HASH: {key_hash}")
+    return proxy_verify_key, proxy_sign_key
+
 def start_pqc_proxy(listen_host="0.0.0.0", listen_port=5000, backend_host="127.0.0.1", backend_port=5002):
     proxy_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     proxy_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -34,7 +57,8 @@ def start_pqc_proxy(listen_host="0.0.0.0", listen_port=5000, backend_host="127.0
 
     print("[*] Initializing Proxy Edge Identity Key (ML-DSA)...")
     dsa_proxy = PQCDSA()
-    proxy_verify_key, proxy_sign_key = dsa_proxy.generate_sig_keypair()
+#    proxy_verify_key, proxy_sign_key = dsa_proxy.generate_sig_keypair()
+    proxy_verify_key, proxy_sign_key = load_or_generate_identity_key(dsa_proxy)
     print(f"[+] PQC Proxy Offloader active on {listen_host}:{listen_port}")
 
     while True:
@@ -92,6 +116,8 @@ def start_pqc_proxy(listen_host="0.0.0.0", listen_port=5000, backend_host="127.0
 
             # Connect to backend and deal with plaintext
             cipher = HybridEncryption(shared_secret)
+            internal_cipher = HybridEncryption(INTERNAL_PSK)
+
             backend_conn = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             backend_conn.connect((backend_host, backend_port))
 
@@ -101,21 +127,25 @@ def start_pqc_proxy(listen_host="0.0.0.0", listen_port=5000, backend_host="127.0
                 nonce, enc_data = payload[:12], payload[12:]
                 plaintext_data = cipher.decrypt_data(nonce, enc_data)
 
-                send_msg(backend_conn, header_bytes)
-                send_msg(backend_conn, plaintext_data)
-                print(f"[*] Proxy Offloading: Decrypted & Forwarded '{filename}' to Backend.")
+                internal_nonce, internal_enc = internal_cipher.encrypt_data(plaintext_data)
 
-            elif action == "DOWNLOAD":
-                # Backend -> Nhận Plaintext -> Mã hóa PQC -> Trả Client
+                send_msg(backend_conn, header_bytes)
+                send_msg(backend_conn, internal_nonce + internal_enc)
+                print(f"[*] Proxy Offloading: Re-encrypted & Forwarded '{filename}' to Backend.")
+            elif action in ["DOWNLOAD", "LIST"]:
+                # Backend -> Receive Plaintext -> Encrypt PQC -> Send to Client
                 send_msg(backend_conn, header_bytes)
                 status_from_backend = recv_msg(backend_conn).decode('utf-8')
 
                 if status_from_backend == "SUCCESS":
-                    plaintext_data = recv_msg(backend_conn)
+                    internal_payload = recv_msg(backend_conn)
+
+                    internal_nonce, internal_enc_data = internal_payload[:12], internal_payload[12:]
+                    plaintext_data = internal_cipher.decrypt_data(internal_nonce, internal_enc_data)
+
                     nonce, enc_data = cipher.encrypt_data(plaintext_data)
                     send_msg(client_conn, b"SUCCESS")
                     send_msg(client_conn, nonce + enc_data)
-                    print(f"[*] Proxy Offloading: Encrypted Backend response for '{filename}'.")
                 else:
                     send_msg(client_conn, b"ERROR|FILE_NOT_FOUND")
 
@@ -127,4 +157,10 @@ def start_pqc_proxy(listen_host="0.0.0.0", listen_port=5000, backend_host="127.0
             client_conn.close()
 
 if __name__ == "__main__":
-    start_pqc_proxy(listen_host="0.0.0.0", listen_port=5000)
+    parser = argparse.ArgumentParser(description="PQC Proxy Edge Offloader")
+    parser.add_argument("--host", default="0.0.0.0", help="Listen Interface")
+    parser.add_argument("--port", type=int, default=5000, help="Listen Port")
+    parser.add_argument("--backend_host", default="pqc_server", help="Target Backend IP")
+    parser.add_argument("--backend_port", type=int, default=5002, help="Target Backend Port")
+    args = parser.parse_args()
+    start_pqc_proxy(args.host, args.port, args.backend_host, args.backend_port)
