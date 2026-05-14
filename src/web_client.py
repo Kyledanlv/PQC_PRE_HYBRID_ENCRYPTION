@@ -143,7 +143,6 @@ HTML_TEMPLATE = """
 
                 if(res.ok) {
                     logBox.innerHTML += `<span style="color: #198754">[+] Decryption successful!</span><br>`;
-                    window.location.href = '/download_to_windows/' + result.saved_as;
                 } else {
                     logBox.innerHTML += `<span style="color: #dc3545">[!] Error: ${result.message}</span><br>`;
                 }
@@ -245,9 +244,6 @@ def api_download():
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
-@app.route('/download_to_windows/<filename>')
-def serve_file_to_windows(filename):
-    return send_from_directory(app.config['UPLOAD_FOLDER'], filename, as_attachment=True)
-
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000, debug=False)
+

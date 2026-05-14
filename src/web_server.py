@@ -1,4 +1,5 @@
 import os
+import re
 import time
 from flask import Flask, render_template_string, jsonify
 import subprocess
@@ -81,7 +82,7 @@ def api_files():
     files_info = []
     if os.path.exists(app.config['VAULT_FOLDER']):
         for filename in os.listdir(app.config['VAULT_FOLDER']):
-            if filename != "traffic_benchmark.csv":
+            if filename != "traffic_benchmark.csv" and not filename.endswith(".bin"):
                 filepath = os.path.join(app.config['VAULT_FOLDER'], filename)
                 if os.path.isfile(filepath):
                     files_info.append({
